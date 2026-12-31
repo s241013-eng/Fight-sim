@@ -1,0 +1,1844 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="icon" type="image/png" href="icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>RealWorld Flight Simulator — 3D Jet Sandbox</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- CesiumJS -->
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+
+  <!-- Three.js (for crisp transparent 3D jet overlay) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+
+  <!-- Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #070b14;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: #f8fafc;
+    }
+
+    #cesiumContainer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    .cesium-viewer-toolbar,
+    .cesium-viewer-animationContainer,
+    .cesium-viewer-timelineContainer,
+    .cesium-viewer-fullscreenContainer,
+    .cesium-viewer-infoBoxContainer,
+    .cesium-viewer-selectionIndicatorContainer {
+      display: none !important;
+    }
+    .cesium-widget-credits {
+      background: rgba(7, 11, 20, 0.55) !important;
+      padding: 2px 8px !important;
+      border-radius: 6px 0 0 0 !important;
+      font-size: 10px !important;
+      right: 0 !important;
+      bottom: 0 !important;
+    }
+    .cesium-credit-logoContainer { display: none !important; }
+
+    .font-mono-tech { font-family: 'JetBrains Mono', monospace; }
+
+    .glass {
+      background: rgba(9, 14, 24, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    input, textarea { user-select: text; -webkit-user-select: text; }
+
+    /* Virtual Flight Stick */
+    #stick-zone {
+      touch-action: none;
+    }
+    #stick-knob {
+      transition: transform 0.06s linear;
+    }
+
+    /* Sky Flight Pro–style Vertical Throttle & Rudder Pedal */
+    #thr-track {
+      touch-action: none;
+    }
+    #rudder-track {
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- 3D Globe Container -->
+  <div id="cesiumContainer"></div>
+
+  <!-- Transparent Three.js 3D Jet Overlay -->
+  <canvas id="jet-overlay" class="fixed inset-0 w-full h-full pointer-events-none z-[5]"></canvas>
+
+  <!-- Sky Flight Pro–style 2D Glass HUD Canvas -->
+  <canvas id="hud-canvas" class="fixed inset-0 w-full h-full pointer-events-none z-10"></canvas>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 glass px-4 py-2 rounded-full text-xs font-semibold text-sky-100 pointer-events-none opacity-0 transition-opacity duration-300 flex items-center gap-2">
+    <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+    <span id="toast-text">Ready</span>
+  </div>
+
+  <!-- Error Banner -->
+  <div id="error-banner" class="hidden fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-40 glass rounded-2xl max-w-md w-[92%] p-5 border border-rose-400/40 bg-rose-950/80">
+    <h3 class="text-sm font-bold text-white">3D Viewer Notice</h3>
+    <p id="error-banner-text" class="text-xs text-rose-100/90 mt-1 leading-relaxed"></p>
+    <div class="flex gap-2 mt-3">
+      <button id="btn-error-open-setup" class="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium text-white">Open Setup</button>
+      <button id="btn-error-dismiss" class="px-3 py-1.5 rounded-xl hover:bg-white/10 text-xs text-slate-300">Dismiss</button>
+    </div>
+  </div>
+
+  <!-- TOP HUD -->
+  <header class="fixed top-3 left-3 right-3 z-30 flex flex-col gap-2 pointer-events-none">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <!-- Brand & Telemetry -->
+      <div class="flex items-center gap-2 pointer-events-auto">
+        <div class="glass rounded-2xl px-3.5 py-2 flex items-center gap-2">
+          <div id="status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_8px_#fbbf24]"></div>
+          <span class="font-extrabold tracking-tight text-sm text-white">SkySim 3D</span>
+          <span id="status-badge" class="hidden sm:inline text-[10px] font-mono-tech text-sky-300 uppercase border-l border-white/15 pl-2">Standby</span>
+        </div>
+
+        <div class="glass rounded-2xl px-3 py-2 flex items-center gap-3 text-[11px] font-mono-tech">
+          <div><span class="text-sky-400 font-bold">SPD</span> <span id="hud-spd" class="text-white">0</span> <span class="text-slate-400">kts</span></div>
+          <div><span class="text-emerald-400 font-bold">ALT</span> <span id="hud-alt" class="text-white">0</span> <span class="text-slate-400">m</span></div>
+          <div class="hidden sm:block"><span class="text-amber-400 font-bold">HDG</span> <span id="hud-hdg" class="text-white">000°</span></div>
+        </div>
+      </div>
+
+      <!-- Actions -->
+      <div class="flex items-center gap-1.5 pointer-events-auto">
+        <button id="btn-plane" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition">
+          FALCON X
+        </button>
+        <button id="btn-sound" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition">
+          SFX: ON
+        </button>
+        <button id="btn-snap-terminal" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 transition">
+          VHHH Terminal
+        </button>
+        <button id="btn-autogen-3d" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition">
+          Auto-Gen 3D
+        </button>
+        <button id="btn-nearest-airport" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition">
+          Nearest
+        </button>
+        <button id="btn-open-setup" class="glass rounded-2xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/15 transition">
+          3D Key
+        </button>
+      </div>
+    </div>
+
+    <form id="airport-search-form" class="flex items-center gap-2 pointer-events-auto max-w-sm">
+      <input id="airport-search-input" type="text" placeholder="Search airport (e.g. RJTT, KJFK, London)..." class="glass flex-1 rounded-2xl px-3.5 py-2 text-xs text-white placeholder-slate-400 outline-none focus:border-sky-400" />
+      <button type="submit" class="glass rounded-2xl px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 transition">
+        Go
+      </button>
+    </form>
+  </header>
+
+  <!-- BOTTOM FLIGHT CONTROLS (Sky Flight Pro Layout) -->
+  <div class="fixed bottom-4 left-4 right-4 z-30 flex items-end justify-between pointer-events-none gap-2">
+    <!-- Left Vertical Throttle Slider -->
+    <div class="glass rounded-3xl p-2.5 flex flex-col items-center gap-1.5 pointer-events-auto">
+      <div id="thr-track" class="relative w-10 h-36 sm:h-44 rounded-full border border-sky-400/35 bg-gradient-to-t from-emerald-500/20 via-amber-400/15 to-rose-500/30 shadow-inner cursor-pointer">
+        <div id="thr-knob" class="absolute left-0.5 right-0.5 bottom-0 h-8 rounded-xl bg-gradient-to-b from-slate-100 to-slate-400 border border-white shadow-lg"></div>
+      </div>
+      <div class="text-[10px] font-mono-tech font-bold text-amber-300"><span id="thr-pct">0</span>%</div>
+      <div class="text-[9px] font-mono-tech text-slate-400 tracking-wider">THR</div>
+    </div>
+
+    <!-- Center Virtual Flight Stick + Rudder Pedal -->
+    <div class="flex flex-col items-center gap-2 pointer-events-auto">
+      <div id="stick-zone" class="glass w-28 h-28 sm:w-32 sm:h-32 rounded-full relative flex items-center justify-center border border-sky-400/35 cursor-grab active:cursor-grabbing">
+        <div class="absolute inset-x-3 top-1/2 h-px bg-sky-400/15 pointer-events-none"></div>
+        <div class="absolute inset-y-3 left-1/2 w-px bg-sky-400/15 pointer-events-none"></div>
+        <div class="w-10 h-10 rounded-full border border-dashed border-amber-400/30 pointer-events-none"></div>
+        <div id="stick-knob" class="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-gradient-to-br from-sky-400 to-blue-600 shadow-[0_0_20px_rgba(56,189,248,0.6)] border-2 border-amber-300 absolute pointer-events-none"></div>
+      </div>
+      <div id="rudder-track" class="glass relative w-44 sm:w-48 h-7 rounded-full border border-sky-400/30 flex items-center justify-center cursor-pointer">
+        <div id="rudder-knob" class="absolute top-0.5 bottom-0.5 w-9 rounded-full bg-gradient-to-b from-slate-200 to-slate-400 shadow border border-white" style="left: calc(50% - 18px);"></div>
+        <span class="text-[9px] font-mono-tech text-slate-300/80 tracking-widest pointer-events-none">RUDDER (Q/E)</span>
+      </div>
+    </div>
+
+    <!-- Right Flight Systems Panel -->
+    <div class="glass rounded-3xl p-2.5 flex flex-col items-center gap-1.5 pointer-events-auto">
+      <div class="grid grid-cols-2 gap-1.5">
+        <button id="btn-gear" class="px-2.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 active:scale-95 transition">
+          GEAR: DN
+        </button>
+        <button id="btn-flaps" class="px-2.5 py-2 rounded-xl bg-sky-500/20 border border-sky-400/40 text-[11px] font-bold text-sky-200 active:scale-95 transition">
+          FLAPS: TO
+        </button>
+        <button id="btn-spoil" class="px-2.5 py-2 rounded-xl bg-white/10 border border-white/20 text-[11px] font-bold text-slate-200 active:scale-95 transition">
+          SPOIL: IN
+        </button>
+        <button id="btn-ap" class="px-2.5 py-2 rounded-xl bg-white/10 border border-white/20 text-[11px] font-bold text-slate-200 active:scale-95 transition">
+          AUTO: OFF
+        </button>
+        <button id="btn-boost" class="px-2.5 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 text-[11px] font-extrabold text-white shadow-lg active:scale-95 transition">
+          BOOST
+        </button>
+        <button id="btn-brake" class="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold text-sky-100 active:scale-95 transition">
+          BRAKE
+        </button>
+      </div>
+      <div class="flex items-center gap-1.5 w-full">
+        <button id="btn-cam" class="flex-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-[10px] font-bold text-amber-200 active:scale-95 transition">
+          VIEW: CHASE [C]
+        </button>
+        <button id="btn-smoke" class="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/20 text-[10px] font-bold text-slate-200 active:scale-95 transition">
+          SMOKE [X]
+        </button>
+        <button id="btn-hud" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-200 active:scale-95 transition">
+          HUD
+        </button>
+      </div>
+      <div class="text-[9px] text-slate-400 font-mono-tech text-center">
+        W/S Pitch · A/D Roll · Q/E Yaw · Shift Boost
+      </div>
+    </div>
+  </div>
+
+  <!-- SETUP MODAL -->
+  <div id="setup-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="glass rounded-3xl max-w-md w-full p-6 flex flex-col gap-4 border border-white/15">
+      <div class="flex items-start justify-between">
+        <div>
+          <h2 class="text-lg font-extrabold text-white">SkySim 3D Flight Simulator</h2>
+          <p class="text-xs text-slate-300 mt-0.5">Fly a jet across real-world 3D cities using your Cesium ion token or Google key.</p>
+        </div>
+        <button id="btn-close-setup" class="p-1.5 rounded-xl hover:bg-white/10 text-slate-400 hover:text-white">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button id="tab-cesium-token" class="px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/30 border border-sky-400 text-white">Cesium ion Token</button>
+        <button id="tab-google-key" class="px-3 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/15 text-slate-300">Google API Key</button>
+      </div>
+
+      <div id="panel-cesium-token" class="flex flex-col gap-1.5">
+        <input id="input-cesium-token" type="password" placeholder="eyJhbGciOiJIUzI1NiIs..." class="bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400" />
+      </div>
+
+      <div id="panel-google-key" class="hidden flex-col gap-1.5">
+        <input id="input-google-key" type="password" placeholder="AIzaSy..." class="bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400" />
+      </div>
+
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <button id="btn-free-mode" class="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-emerald-200">
+          Free Satellite Mode
+        </button>
+        <button id="btn-save-load" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:opacity-95 text-xs font-bold text-white shadow-lg">
+          Take Off
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. STORAGE, PRESETS & FLIGHT STATE
+    // =========================================================================
+    const STORAGE_GOOGLE_KEY = 'realworld_walk_google_api_key';
+    const STORAGE_CESIUM_TOKEN = 'realworld_walk_cesium_ion_token';
+    const STORAGE_KEY_MODE = 'realworld_walk_key_mode';
+    const DEFAULT_CESIUM_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6InROTldELWpvcVFsTjhuejUiLCJqdGkiOiI3NzBkZTcyMS0wZmFmLTRjMTUtODc0Zi00OGEyMTFjNTMwMzMiLCJpZCI6NTc4MTIwLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoidW5kZWZpbmVkX2RlZmF1bHQiLCJpYXQiOjE3OTg2NDM2Mzh9.C-lyR2J5NpbCWGPX8MlppceuvIDzA-ZSyzQLIMNo0FM';
+    const PRESETS = [
+      { name: 'VHHH Hong Kong',   icao: 'VHHH', lat: 22.3005, lng: 113.9000, alt: 4, hdg: 73 },
+      { name: 'RJTT Tokyo Haneda', icao: 'RJTT', lat: 35.5494, lng: 139.7798, alt: 4, hdg: 340 },
+      { name: 'KJFK New York',    icao: 'KJFK', lat: 40.6413, lng: -73.7781, alt: 4, hdg: 310 },
+      { name: 'EGLL London',      icao: 'EGLL', lat: 51.4700, lng: -0.4543,  alt: 4, hdg: 270 },
+      { name: 'LFPG Paris CDG',   icao: 'LFPG', lat: 49.0097, lng: 2.5479,   alt: 4, hdg: 85 },
+      { name: 'KSFO San Fran',    icao: 'KSFO', lat: 37.6213, lng: -122.3790, alt: 4, hdg: 280 }
+    ];
+
+    // Sky Flight Pro 3.12 Aircraft Profiles (3x max speed, higher takeoff/stall speeds)
+    const AIRCRAFT = [
+      { name: 'FALCON X',   max: 1380, ab: 1.6, acc: 26.0, stall: 95, pr: 1.95, rr: 3.9, turn: 0.98, lvl: 0.85, scale: 1.0,  color: 0xf1f5f9, accent: 0x0284c7, prop: false },
+      { name: 'AIRLINER 7', max: 855,  ab: 1.0, acc: 14.5, stall: 98, pr: 0.82, rr: 1.15, turn: 0.56, lvl: 1.45, scale: 1.25, color: 0xe2e8f0, accent: 0x1d4ed8, prop: false },
+      { name: 'STUNT RED',  max: 435,  ab: 1.0, acc: 18.0, stall: 58, pr: 3.1,  rr: 6.4, turn: 0.90, lvl: 0.18, scale: 0.82, color: 0xdc2626, accent: 0xfacc15, prop: true }
+    ];
+    let planeIdx = 0;
+
+    // Web Audio Engine (Sky Flight Pro 3.12 Synthesis)
+    let audioCtx = null, engOsc = null, engGain = null, windGain = null, jetGain = null, stallOsc = null, stallGain = null;
+    let soundEnabled = true;
+
+    function initAudio() {
+      if (audioCtx) {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        return;
+      }
+      try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        engOsc = audioCtx.createOscillator();
+        engOsc.type = 'sawtooth';
+        const lp = audioCtx.createBiquadFilter();
+        lp.frequency.value = 600;
+        engGain = audioCtx.createGain();
+        engGain.gain.value = 0;
+        engOsc.connect(lp); lp.connect(engGain); engGain.connect(audioCtx.destination);
+        engOsc.start();
+
+        const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+        const windSrc = audioCtx.createBufferSource(); windSrc.buffer = buf; windSrc.loop = true;
+        const windBp = audioCtx.createBiquadFilter(); windBp.frequency.value = 900;
+        windGain = audioCtx.createGain(); windGain.gain.value = 0;
+        windSrc.connect(windBp); windBp.connect(windGain); windGain.connect(audioCtx.destination);
+        windSrc.start();
+
+        const jetSrc = audioCtx.createBufferSource(); jetSrc.buffer = buf; jetSrc.loop = true;
+        const jetBp = audioCtx.createBiquadFilter(); jetBp.frequency.value = 1800;
+        jetGain = audioCtx.createGain(); jetGain.gain.value = 0;
+        jetSrc.connect(jetBp); jetBp.connect(jetGain); jetGain.connect(audioCtx.destination);
+        jetSrc.start();
+
+        stallOsc = audioCtx.createOscillator();
+        stallOsc.type = 'square';
+        stallOsc.frequency.value = 720;
+        stallGain = audioCtx.createGain();
+        stallGain.gain.value = 0;
+        stallOsc.connect(stallGain); stallGain.connect(audioCtx.destination);
+        stallOsc.start();
+      } catch (_) {
+        audioCtx = null;
+      }
+    }
+
+    function playBeep(freq, vol = 0.05) {
+      if (!audioCtx || !soundEnabled) return;
+      try {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(vol, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.35);
+      } catch (_) {}
+    }
+
+    function updateAudio(isStall) {
+      if (!audioCtx) return;
+      const t = audioCtx.currentTime;
+      const c = AIRCRAFT[planeIdx];
+      const on = soundEnabled && !paused;
+      const sf = Math.min(1, flight.speed / (c.max * c.ab));
+      engGain.gain.setTargetAtTime(on && !flight.highFreeze ? 0.025 + flight.throttle * 0.065 : 0, t, 0.1);
+      engOsc.type = c.prop ? 'sawtooth' : 'triangle';
+      engOsc.frequency.setTargetAtTime(c.prop ? 55 + flight.throttle * 70 : 38 + flight.throttle * 70 + sf * 30, t, 0.15);
+      jetGain.gain.setTargetAtTime(on && !c.prop ? 0.015 + flight.throttle * 0.1 : 0, t, 0.2);
+      windGain.gain.setTargetAtTime(on ? sf * 0.11 : 0, t, 0.2);
+      stallGain.gain.setTargetAtTime(on && isStall && Math.floor(performance.now() / 280) % 2 ? 0.028 : 0, t, 0.02);
+    }
+
+    let viewer = null;
+    let activeTileset = null;
+    let jetEntity = null;
+    let jetParts = [];
+    let paused = false;
+    let selectedTab = localStorage.getItem(STORAGE_KEY_MODE) || 'cesium';
+    let toastTimer = null;
+
+    // Three.js 3D Jet Overlay State
+    let threeScene = null;
+    let threeCamera = null;
+    let threeRenderer = null;
+    let threeJet = null;
+    let threeExhaustL = null;
+    let threeExhaustR = null;
+
+    const flight = {
+      lat: 22.3005,
+      lng: 113.9000,
+      alt: 4,
+      heading: Cesium.Math.toRadians(73),
+      pitch: 0,
+      roll: 0,
+      speed: 0,
+      vSpeed: 0,
+      aoa: 0,
+      gForce: 1.0,
+      throttle: 0,
+      flaps: 1, // 0 = UP, 1 = TO (Takeoff), 2 = LDG (Landing)
+      gearDown: true,
+      spoilers: false,
+      smoke: false,
+      highFreeze: false,
+      stallTimer: 0,
+      autopilot: false,
+      apHeading: Cesium.Math.toRadians(73),
+      apAlt: 400,
+      camMode: 0, // 0 = CHASE, 1 = COCKPIT, 2 = ORBIT
+      showHud: true,
+      onGround: true,
+      stalling: false,
+      boosting: false,
+      braking: false,
+      landMsg: '',
+      landTimer: 0,
+      crashTimer: 0,
+      crashMsg: '',
+      shake: 0
+    };
+    const smokeTrail = [];
+    const explosionParts = [];
+    let orbitAngle = 0;
+    let radarSweep = 0;
+
+    // Keyboard & Touch Input State (Restored)
+    const keys = new Set();
+    const stick = { active: false, x: 0, y: 0 };
+    const rudder = { active: false, value: 0 };
+    const stickZone = document.getElementById('stick-zone');
+    const stickKnob = document.getElementById('stick-knob');
+
+    function updateStick(clientX, clientY) {
+      if (!stickZone || !stickKnob) return;
+      const rect = stickZone.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = Math.max(10, rect.width / 2 - 22);
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      stick.x = dx / maxR;
+      stick.y = dy / maxR;
+      stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+
+    function resetStick() {
+      stick.active = false;
+      stick.x = 0;
+      stick.y = 0;
+      if (stickKnob) stickKnob.style.transform = 'translate(0px, 0px)';
+    }
+
+    const hudCanvas = document.getElementById('hud-canvas');
+    const hudCtx = hudCanvas ? hudCanvas.getContext('2d') : null;
+
+    function resizeHudCanvas() {
+      if (!hudCanvas) return;
+      const dpr = 1;
+      hudCanvas.width = window.innerWidth * dpr;
+      hudCanvas.height = window.innerHeight * dpr;
+      if (hudCtx) hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resizeHudCanvas);
+    resizeHudCanvas();
+
+    function updateThrottleUI() {
+      const track = document.getElementById('thr-track');
+      const knob = document.getElementById('thr-knob');
+      const pct = document.getElementById('thr-pct');
+      if (track && knob) {
+        const maxTravel = Math.max(20, track.clientHeight - knob.clientHeight - 4);
+        knob.style.bottom = `${2 + flight.throttle * maxTravel}px`;
+      }
+      if (pct) pct.textContent = Math.round(flight.throttle * 100);
+    }
+
+    function updateRudderUI(val) {
+      const track = document.getElementById('rudder-track');
+      const knob = document.getElementById('rudder-knob');
+      if (!track || !knob) return;
+      const maxX = Math.max(10, (track.clientWidth - knob.clientWidth) / 2 - 4);
+      knob.style.left = `${(track.clientWidth - knob.clientWidth) / 2 + val * maxX}px`;
+    }
+
+    function drawHudTape(ctx, x, val, step, pxPerStep, dir, cy) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 14, 22, 0.52)';
+      ctx.fillRect(x - (dir < 0 ? 64 : 0) + dir * 4, cy - 108, 64, 216);
+      ctx.beginPath();
+      ctx.rect(x - 70, cy - 106, 140, 212);
+      ctx.clip();
+      ctx.strokeStyle = '#5ef2a0';
+      ctx.fillStyle = '#5ef2a0';
+      ctx.lineWidth = 1.4;
+      ctx.font = '11px JetBrains Mono, monospace';
+      const base = Math.round(val / step) * step;
+      for (let i = -7; i <= 7; i++) {
+        const v = base + i * step;
+        if (v < 0) continue;
+        const y = cy + ((val - v) / step) * pxPerStep;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + dir * (i % 2 ? 7 : 13), y);
+        ctx.stroke();
+        if (i % 2 === 0) {
+          const label = String(v);
+          const tw = ctx.measureText(label).width;
+          ctx.fillText(label, x + dir * 18 - (dir < 0 ? tw : 0), y + 4);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawSkyFlightHUD(dt) {
+      if (!hudCtx || !hudCanvas) return;
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      hudCtx.clearRect(0, 0, W, H);
+      if (!flight.showHud) return;
+
+      radarSweep = (radarSweep + dt * 1.4) % (Math.PI * 2);
+      const G = '#5ef2a0';
+      const cx = W / 2;
+      const cy = H / 2 - 22;
+      const spdKts = Math.round(flight.speed * 1.94384);
+      const altM = Math.round(flight.alt);
+      const hdgDeg = ((Cesium.Math.toDegrees(flight.heading) % 360) + 360) % 360;
+      const pitchDeg = Cesium.Math.toDegrees(flight.pitch);
+
+      hudCtx.save();
+      hudCtx.shadowColor = 'rgba(0,0,0,0.8)';
+      hudCtx.shadowBlur = 4;
+      hudCtx.strokeStyle = G;
+      hudCtx.fillStyle = G;
+      hudCtx.lineWidth = 1.6;
+
+      // Pitch ladder (rotates with bank angle)
+      hudCtx.save();
+      hudCtx.beginPath();
+      hudCtx.rect(cx - 170, cy - 120, 340, 240);
+      hudCtx.clip();
+      hudCtx.translate(cx, cy);
+      hudCtx.rotate(-flight.roll);
+      const pxPerDeg = Math.min(H / 64, 5.5);
+      hudCtx.font = '11px JetBrains Mono, monospace';
+      for (let d = -40; d <= 40; d += 5) {
+        const y = (pitchDeg - d) * pxPerDeg;
+        if (Math.abs(y) > 120) continue;
+        const w = d % 10 === 0 ? 44 : 20;
+        hudCtx.beginPath();
+        if (d < 0) hudCtx.setLineDash([5, 5]);
+        hudCtx.moveTo(-w - 24, y);
+        hudCtx.lineTo(-24, y);
+        hudCtx.moveTo(24, y);
+        hudCtx.lineTo(w + 24, y);
+        hudCtx.stroke();
+        hudCtx.setLineDash([]);
+        if (d !== 0 && d % 10 === 0) {
+          hudCtx.fillText(Math.abs(d), w + 28, y + 4);
+          hudCtx.fillText(Math.abs(d), -w - 46, y + 4);
+        }
+      }
+      hudCtx.restore();
+
+      // Center aircraft reference reticle
+      hudCtx.beginPath();
+      hudCtx.arc(cx, cy, 5, 0, Math.PI * 2);
+      hudCtx.moveTo(cx - 22, cy); hudCtx.lineTo(cx - 7, cy);
+      hudCtx.moveTo(cx + 7, cy); hudCtx.lineTo(cx + 22, cy);
+      hudCtx.moveTo(cx, cy - 5); hudCtx.lineTo(cx, cy - 13);
+      hudCtx.stroke();
+
+      // Bank angle arc
+      hudCtx.save();
+      hudCtx.translate(cx, cy);
+      [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60].forEach((deg) => {
+        const r = deg * Math.PI / 180;
+        const len = deg % 30 === 0 ? 11 : 6;
+        hudCtx.beginPath();
+        hudCtx.moveTo(Math.sin(r) * 130, -Math.cos(r) * 130);
+        hudCtx.lineTo(Math.sin(r) * (130 + len), -Math.cos(r) * (130 + len));
+        hudCtx.stroke();
+      });
+      hudCtx.rotate(-flight.roll);
+      hudCtx.beginPath();
+      hudCtx.moveTo(0, -128); hudCtx.lineTo(-5, -118); hudCtx.lineTo(5, -118);
+      hudCtx.closePath();
+      hudCtx.fill();
+      hudCtx.restore();
+
+      // Airspeed & Altitude scrolling tapes (hide on narrow phones to keep view clean)
+      if (W > 640) {
+        drawHudTape(hudCtx, cx - 210, spdKts, 20, 16, -1, cy);
+        hudCtx.fillStyle = 'rgba(6,14,22,0.85)';
+        hudCtx.fillRect(cx - 274, cy - 12, 62, 24);
+        hudCtx.strokeRect(cx - 274, cy - 12, 62, 24);
+        hudCtx.fillStyle = G;
+        hudCtx.font = 'bold 13px JetBrains Mono, monospace';
+        hudCtx.fillText(String(spdKts), cx - 266, cy + 5);
+
+        drawHudTape(hudCtx, cx + 210, altM, 50, 16, 1, cy);
+        hudCtx.fillStyle = 'rgba(6,14,22,0.85)';
+        hudCtx.fillRect(cx + 212, cy - 12, 66, 24);
+        hudCtx.strokeRect(cx + 212, cy - 12, 66, 24);
+        hudCtx.fillStyle = G;
+        hudCtx.fillText(String(altM), cx + 220, cy + 5);
+
+        hudCtx.font = '10px JetBrains Mono, monospace';
+        hudCtx.fillText('KTS', cx - 270, cy - 112);
+        hudCtx.fillText(`M  VS ${flight.vSpeed >= 0 ? '+' : ''}${Math.round(flight.vSpeed)}`, cx + 212, cy - 112);
+        hudCtx.fillText(`G ${flight.gForce.toFixed(1)}  AOA ${flight.aoa.toFixed(0)}°`, cx - 270, cy + 122);
+      }
+
+      // Flashing STALL / GEAR / Touchdown messages
+      hudCtx.textAlign = 'center';
+      const blink = Math.floor(performance.now() / 240) % 2 === 0;
+      if (flight.highFreeze && blink) {
+        hudCtx.fillStyle = '#38bdf8';
+        hudCtx.font = 'bold 18px JetBrains Mono, monospace';
+        hudCtx.fillText('10,000M FREEZE! FREEFALLING', cx, cy - 144);
+      } else if (flight.stalling && blink) {
+        hudCtx.fillStyle = '#ff5b57';
+        hudCtx.font = 'bold 18px JetBrains Mono, monospace';
+        hudCtx.fillText('STALL — NOSE DOWN', cx, cy - 144);
+      } else if (!flight.onGround && !flight.gearDown && flight.alt < 120 && flight.flaps === 2 && blink) {
+        hudCtx.fillStyle = '#fbbf24';
+        hudCtx.font = 'bold 16px JetBrains Mono, monospace';
+        hudCtx.fillText('GEAR UP WARNING', cx, cy - 144);
+      }
+      if (flight.landTimer > 0) {
+        flight.landTimer = Math.max(0, flight.landTimer - dt);
+        hudCtx.fillStyle = '#5ef2a0';
+        hudCtx.font = 'bold 16px JetBrains Mono, monospace';
+        hudCtx.fillText(flight.landMsg, cx, cy + 144);
+      }
+      if (flight.crashTimer > 0) {
+        hudCtx.fillStyle = '#ff5b57';
+        hudCtx.font = 'bold 24px JetBrains Mono, monospace';
+        hudCtx.fillText(flight.crashMsg || 'CRASH!', cx, cy - 10);
+        hudCtx.fillStyle = '#fde047';
+        hudCtx.font = 'bold 13px JetBrains Mono, monospace';
+        hudCtx.fillText(`RESPAWNING IN ${flight.crashTimer.toFixed(1)}s...`, cx, cy + 18);
+      }
+
+      // Top-right mini radar (shows presets relative to your jet heading)
+      if (W > 760) {
+        const rx = W - 82;
+        const ry = 176;
+        const rr = 60;
+        const rangeKm = 40;
+        hudCtx.fillStyle = 'rgba(4, 12, 20, 0.78)';
+        hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, 0, Math.PI * 2); hudCtx.fill();
+        hudCtx.strokeStyle = 'rgba(94, 242, 160, 0.35)';
+        hudCtx.lineWidth = 1;
+        hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, 0, Math.PI * 2); hudCtx.stroke();
+        hudCtx.beginPath(); hudCtx.arc(rx, ry, rr * 0.5, 0, Math.PI * 2); hudCtx.stroke();
+        hudCtx.beginPath();
+        hudCtx.moveTo(rx - rr, ry); hudCtx.lineTo(rx + rr, ry);
+        hudCtx.moveTo(rx, ry - rr); hudCtx.lineTo(rx, ry + rr);
+        hudCtx.stroke();
+
+        // Sweep wedge
+        hudCtx.fillStyle = 'rgba(94, 242, 160, 0.18)';
+        hudCtx.beginPath();
+        hudCtx.moveTo(rx, ry);
+        hudCtx.arc(rx, ry, rr, radarSweep - Math.PI / 2 - 0.45, radarSweep - Math.PI / 2);
+        hudCtx.closePath();
+        hudCtx.fill();
+
+        // Plot nearby airports
+        const cs = Math.cos(-flight.heading);
+        const sn = Math.sin(-flight.heading);
+        hudCtx.font = 'bold 9px JetBrains Mono, monospace';
+        hudCtx.textAlign = 'left';
+        PRESETS.forEach((p) => {
+          const dLatKm = (p.lat - flight.lat) * 111.32;
+          const dLngKm = (p.lng - flight.lng) * 111.32 * Math.cos(Cesium.Math.toRadians(flight.lat));
+          const px = (dLngKm / rangeKm) * rr;
+          const py = (-dLatKm / rangeKm) * rr;
+          const rxp = px * cs - py * sn;
+          const ryp = px * sn + py * cs;
+          if (Math.hypot(rxp, ryp) < rr - 6) {
+            hudCtx.fillStyle = '#ffb347';
+            hudCtx.fillRect(rx + rxp - 2, ry + ryp - 2, 4, 4);
+            hudCtx.fillText(p.icao, rx + rxp + 5, ry + ryp + 3);
+          }
+        });
+
+        // Player triangle
+        hudCtx.fillStyle = G;
+        hudCtx.beginPath();
+        hudCtx.moveTo(rx, ry - 5); hudCtx.lineTo(rx + 4, ry + 4); hudCtx.lineTo(rx - 4, ry + 4);
+        hudCtx.closePath(); hudCtx.fill();
+      }
+
+      hudCtx.restore();
+    }
+
+    function showToast(msg, duration = 2600) {
+      const toast = document.getElementById('toast');
+      const text = document.getElementById('toast-text');
+      if (!toast || !text) return;
+      text.textContent = msg;
+      toast.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toast.style.opacity = '0';
+      }, duration);
+    }
+
+    function setStatus(label, dotClass) {
+      const badge = document.getElementById('status-badge');
+      const dot = document.getElementById('status-dot');
+      if (badge) badge.textContent = label;
+      if (dot && dotClass) dot.className = `w-2.5 h-2.5 rounded-full ${dotClass}`;
+    }
+
+    function showErrorBanner(msg) {
+      const banner = document.getElementById('error-banner');
+      const text = document.getElementById('error-banner-text');
+      if (!banner || !text) return;
+      text.textContent = msg;
+      banner.classList.remove('hidden');
+    }
+
+    function initCesiumViewer() {
+      if (viewer) return true;
+      try {
+        viewer = new Cesium.Viewer('cesiumContainer', {
+          animation: false,
+          baseLayer: false,
+          baseLayerPicker: false,
+          fullscreenButton: false,
+          vrButton: false,
+          geocoder: false,
+          homeButton: false,
+          infoBox: false,
+          sceneModePicker: false,
+          selectionIndicator: false,
+          timeline: false,
+          navigationHelpButton: false,
+          shouldAnimate: true,
+          requestRenderMode: false,
+          contextOptions: {
+            webgl: {
+              alpha: false,
+              antialias: true,
+              powerPreference: 'high-performance'
+            }
+          }
+        });
+
+        viewer.scene.globe.enableLighting = false;
+        viewer.scene.skyAtmosphere.show = true;
+        viewer.scene.screenSpaceCameraController.enableInputs = false;
+
+        viewer.canvas.addEventListener('webglcontextlost', (e) => {
+          e.preventDefault();
+          showErrorBanner('WebGL context lost. Please refresh the page.');
+        }, false);
+
+        build3DJetModel();
+        buildProceduralVhhhAirport();
+        return true;
+      } catch (err) {
+        showErrorBanner(`Could not initialize 3D viewer: ${err.message || err}`);
+        return false;
+      }
+    }
+
+    function spawnAtLocation(lat, lng, alt = 4, hdgDeg = 73, label = 'Airport') {
+      flight.lat = lat;
+      flight.lng = lng;
+      flight.alt = alt;
+      flight.heading = Cesium.Math.toRadians(hdgDeg);
+      flight.pitch = 0;
+      flight.roll = 0;
+      flight.speed = 0;
+      flight.vSpeed = 0;
+      flight.throttle = 0;
+      flight.onGround = alt <= 5;
+      flight.autopilot = false;
+      flight.spoilers = false;
+      flight.stalling = false;
+      flight.highFreeze = false;
+      flight.stallTimer = 0;
+      flight.crashTimer = 0;
+      flight.crashMsg = '';
+      flight.shake = 0;
+      if (threeJet) threeJet.visible = true;
+      updateThrottleUI();
+      showToast(`On runway: ${label} — push THR to take off`);
+    }
+
+    function triggerCrash(msg) {
+      if (flight.crashTimer > 0) return;
+      flight.crashTimer = 2.8;
+      flight.crashMsg = msg;
+      flight.speed = 0;
+      flight.vSpeed = 0;
+      flight.throttle = 0;
+      flight.autopilot = false;
+      flight.highFreeze = false;
+      flight.stalling = false;
+      flight.shake = 1.4;
+      if (threeJet) threeJet.visible = false;
+      updateThrottleUI();
+      playBeep(75, 0.25);
+      showToast(`${msg} — Respawning...`, 2600);
+
+      // Spawn 3D fireball & dark smoke explosion in CesiumJS
+      if (viewer) {
+        const colors = ['#ff5511', '#ffaa22', '#ffee88', '#334155'];
+        for (let i = 0; i < 24; i++) {
+          const isSmoke = i >= 16;
+          const color = Cesium.Color.fromCssColorString(isSmoke ? '#1e293b' : colors[i % 3]).withAlpha(isSmoke ? 0.75 : 0.95);
+          const ent = viewer.entities.add({
+            position: Cesium.Cartesian3.fromDegrees(flight.lng, flight.lat, flight.alt + 2),
+            point: { pixelSize: isSmoke ? 24 : 18, color }
+          });
+          explosionParts.push({
+            ent,
+            lat: flight.lat,
+            lng: flight.lng,
+            alt: flight.alt + 2,
+            dLat: (Math.random() - 0.5) * 0.00028,
+            dLng: (Math.random() - 0.5) * 0.00032,
+            dAlt: (Math.random() * 14) + (isSmoke ? 8 : 2),
+            life: isSmoke ? 2.4 : 1.4
+          });
+        }
+      }
+    }
+
+    function build3DJetModel() {
+      const canvas = document.getElementById('jet-overlay');
+      if (!canvas || typeof THREE === 'undefined' || threeRenderer) return;
+
+      threeRenderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
+      threeRenderer.setPixelRatio(1);
+      threeRenderer.setSize(window.innerWidth, window.innerHeight, false);
+
+      threeScene = new THREE.Scene();
+      threeCamera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+      threeCamera.position.set(0, 3.8, 17.5);
+      threeCamera.lookAt(0, 0.2, -2);
+
+      // Clean aircraft lighting
+      const ambient = new THREE.AmbientLight(0xdbeafe, 0.85);
+      threeScene.add(ambient);
+      const sun = new THREE.DirectionalLight(0xffffff, 1.35);
+      sun.position.set(8, 12, 6);
+      threeScene.add(sun);
+      const rim = new THREE.DirectionalLight(0x38bdf8, 0.65);
+      rim.position.set(-6, -4, 8);
+      threeScene.add(rim);
+
+      threeJet = new THREE.Group();
+
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, metalness: 0.45, roughness: 0.35 });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 });
+      const accentMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.35, roughness: 0.3 });
+      const glassMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, metalness: 0.9, roughness: 0.1, transparent: true, opacity: 0.82 });
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0xfb923c });
+
+      // Fuselage
+      const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.58, 6.2, 16), bodyMat);
+      fuselage.rotation.x = Math.PI / 2;
+      threeJet.add(fuselage);
+
+      // Nose cone
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.2, 16), darkMat);
+      nose.rotation.x = -Math.PI / 2;
+      nose.position.z = -4.2;
+      threeJet.add(nose);
+
+      // Cockpit canopy
+      const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 12), glassMat);
+      canopy.scale.set(0.85, 0.65, 2.3);
+      canopy.position.set(0, 0.42, -1.6);
+      threeJet.add(canopy);
+
+      // Swept main wings
+      const wingShape = new THREE.BoxGeometry(7.2, 0.12, 1.45);
+      const wings = new THREE.Mesh(wingShape, bodyMat);
+      wings.position.set(0, -0.05, 0.35);
+      threeJet.add(wings);
+
+      // Wingtip accent stripes
+      [-3.5, 3.5].forEach((x) => {
+        const tip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 1.5), accentMat);
+        tip.position.set(x, -0.05, 0.35);
+        threeJet.add(tip);
+      });
+
+      // Horizontal tail stabilizers
+      const hTail = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.1, 0.85), bodyMat);
+      hTail.position.set(0, 0.08, 2.65);
+      threeJet.add(hTail);
+
+      // Vertical tail fin
+      const vTail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.65, 1.3), accentMat);
+      vTail.position.set(0, 0.88, 2.55);
+      threeJet.add(vTail);
+
+      // Twin engines + afterburner exhaust cones
+      [-0.45, 0.45].forEach((x, idx) => {
+        const engine = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.24, 1.5, 12), darkMat);
+        engine.rotation.x = Math.PI / 2;
+        engine.position.set(x, -0.05, 2.9);
+        threeJet.add(engine);
+
+        const exhaust = new THREE.Mesh(new THREE.ConeGeometry(0.2, 1.0, 10), glowMat);
+        exhaust.rotation.x = Math.PI / 2;
+        exhaust.position.set(x, -0.05, 4.05);
+        threeJet.add(exhaust);
+        if (idx === 0) threeExhaustL = exhaust;
+        else threeExhaustR = exhaust;
+      });
+
+      threeJet.position.set(0, -1.1, 0);
+      threeScene.add(threeJet);
+
+      // Auto-load ./plane.glb when hosted alongside index.html (e.g. GitHub Pages)
+      if (THREE.GLTFLoader) {
+        const loader = new THREE.GLTFLoader();
+        loader.load(
+          './plane.glb',
+          (gltf) => {
+            const model = gltf.scene;
+            const box = new THREE.Box3().setFromObject(model);
+            const size = new THREE.Vector3();
+            const center = new THREE.Vector3();
+            box.getSize(size);
+            box.getCenter(center);
+
+            // Auto-center and normalize scale to match the procedural jet (~7.2m wingspan)
+            const maxDim = Math.max(size.x, size.y, size.z) || 1;
+            const normScale = 7.2 / maxDim;
+            model.scale.setScalar(normScale);
+            model.position.sub(center.multiplyScalar(normScale));
+
+            // Replace placeholder meshes with your loaded GLB model
+            while (threeJet.children.length > 0) {
+              threeJet.remove(threeJet.children[0]);
+            }
+            threeJet.add(model);
+            showToast('Custom 3D model loaded (plane.glb)');
+          },
+          undefined,
+          () => {
+            // Silently keep the built-in procedural jet if plane.glb isn't present
+          }
+        );
+      }
+
+      window.addEventListener('resize', () => {
+        if (!threeRenderer || !threeCamera) return;
+        threeCamera.aspect = window.innerWidth / window.innerHeight;
+        threeCamera.updateProjectionMatrix();
+        threeRenderer.setSize(window.innerWidth, window.innerHeight, false);
+      });
+    }
+
+    function updateJetModel() {
+      if (!threeRenderer || !threeScene || !threeCamera || !threeJet) return;
+      // Smoothly bank and pitch the 3D jet model in third-person view
+      const c = AIRCRAFT[planeIdx];
+      threeJet.scale.setScalar(c.scale);
+      threeJet.rotation.z = -flight.roll * 0.9;
+      threeJet.rotation.x = flight.pitch * 0.65;
+      threeJet.rotation.y = -flight.roll * 0.18;
+
+      const isBoost = flight.boosting || keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const flameScale = isBoost ? 2.2 : (0.55 + flight.throttle * 0.95);
+      if (threeExhaustL && threeExhaustR) {
+        threeExhaustL.visible = !c.prop && flight.throttle > 0.05;
+        threeExhaustR.visible = !c.prop && flight.throttle > 0.05;
+        threeExhaustL.scale.set(1, flameScale, 1);
+        threeExhaustR.scale.set(1, flameScale, 1);
+      }
+
+      threeRenderer.render(threeScene, threeCamera);
+    }
+
+    function buildProceduralVhhhAirport() {
+      if (!viewer) return;
+
+      // Raise slightly above Google 3D Tiles mesh (~35m geoid offset in Hong Kong)
+      const groundOffset = 35;
+
+      // Rock-solid 3D box entities (no PolygonGeometry/Primitive worker quirks in WebGL1)
+      function add3DBuilding(lng, lat, widthM, lengthM, baseAlt, topAlt, headingDeg, colorCss, outline = true) {
+        const heightM = Math.max(1, topAlt - baseAlt);
+        const centerAlt = groundOffset + baseAlt + heightM / 2;
+        const pos = Cesium.Cartesian3.fromDegrees(lng, lat, centerAlt);
+        const hpr = new Cesium.HeadingPitchRoll(Cesium.Math.toRadians(headingDeg), 0, 0);
+
+        return viewer.entities.add({
+          position: pos,
+          orientation: Cesium.Transforms.headingPitchRollQuaternion(pos, hpr),
+          box: {
+            dimensions: new Cesium.Cartesian3(widthM, lengthM, heightM),
+            material: Cesium.Color.fromCssColorString(colorCss).withAlpha(0.96),
+            outline: outline,
+            outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.65)
+          }
+        });
+      }
+
+      // 1. Terminal 1 Main Building & Y-shaped Concourses
+      add3DBuilding(113.9362, 22.3135, 160, 300, 0, 34, 73, '#e2e8f0');
+      add3DBuilding(113.9325, 22.3122, 360, 62, 0, 30, 73, '#f1f5f9');
+      add3DBuilding(113.9278, 22.3110, 220, 48, 0, 28, 40, '#e2e8f0');
+      add3DBuilding(113.9285, 22.3095, 220, 48, 0, 28, 106, '#e2e8f0');
+
+      // Glass roof skylights
+      add3DBuilding(113.9362, 22.3135, 110, 250, 34, 37, 73, '#38bdf8', false);
+      add3DBuilding(113.9325, 22.3122, 320, 28, 30, 33, 73, '#0284c7', false);
+
+      // 2. Air Traffic Control (ATC) Tower + Floating Label
+      add3DBuilding(113.9332, 22.3102, 16, 16, 0, 88, 0, '#f8fafc');
+      add3DBuilding(113.9332, 22.3102, 30, 30, 88, 100, 0, '#0f172a');
+      add3DBuilding(113.9332, 22.3102, 34, 34, 100, 104, 0, '#38bdf8');
+      viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(113.9332, 22.3102, groundOffset + 118),
+        label: {
+          text: 'VHHH ATC TOWER',
+          font: 'bold 12px Inter, sans-serif',
+          fillColor: Cesium.Color.fromCssColorString('#38bdf8'),
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+
+      // 3. South Runway (07R/25L) glowing edge & centerline lights
+      const rwyStartLat = 22.2995, rwyStartLng = 113.8965;
+      const rwyEndLat   = 22.3108, rwyEndLng   = 113.9310;
+      const steps = 18;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const lat = rwyStartLat + (rwyEndLat - rwyStartLat) * t;
+        const lng = rwyStartLng + (rwyEndLng - rwyStartLng) * t;
+        viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(lng, lat, groundOffset + 2),
+          point: {
+            pixelSize: 7,
+            color: i < 2 || i > steps - 2 ? Cesium.Color.RED : Cesium.Color.WHITE,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+        const offLat = 0.00045;
+        const offLng = -0.00015;
+        [1, -1].forEach((side) => {
+          viewer.entities.add({
+            position: Cesium.Cartesian3.fromDegrees(lng + offLng * side, lat + offLat * side, groundOffset + 2),
+            point: {
+              pixelSize: 5,
+              color: Cesium.Color.fromCssColorString('#fde047'),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          });
+        });
+      }
+
+      // 4. 3D Parked Airliners at the gates
+      const parkedGates = [
+        { lng: 113.9348, lat: 22.3149, hdg: 163 },
+        { lng: 113.9332, lat: 22.3144, hdg: 163 },
+        { lng: 113.9315, lat: 22.3138, hdg: 163 },
+        { lng: 113.9345, lat: 22.3106, hdg: 343 },
+        { lng: 113.9320, lat: 22.3100, hdg: 343 }
+      ];
+      parkedGates.forEach((g) => {
+        add3DBuilding(g.lng, g.lat, 44, 7, 2, 9, g.hdg, '#f8fafc', false);
+        add3DBuilding(g.lng, g.lat, 9, 46, 4, 6, g.hdg, '#cbd5e1', false);
+        add3DBuilding(g.lng, g.lat, 7, 2, 9, 19, g.hdg, '#0ea5e9', false);
+      });
+    }
+
+    // MSFS-style AI/Autogen approximation using live OpenStreetMap footprints
+    let autogenEntities = [];
+    async function generate3DBuildingsNearJet() {
+      if (!viewer) return;
+      showToast('Generating 3D buildings from map data...');
+      // Clear previous autogen batch
+      autogenEntities.forEach((e) => viewer.entities.remove(e));
+      autogenEntities = [];
+
+      const dLat = 0.015;
+      const dLng = 0.018;
+      const south = (flight.lat - dLat).toFixed(5);
+      const west  = (flight.lng - dLng).toFixed(5);
+      const north = (flight.lat + dLat).toFixed(5);
+      const east  = (flight.lng + dLng).toFixed(5);
+
+      const query = `[out:json][timeout:12];way["building"](${south},${west},${north},${east});out geom 120;`;
+      try {
+        const res = await fetch('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          body: 'data=' + encodeURIComponent(query)
+        });
+        const data = await res.json();
+        if (!data.elements || data.elements.length === 0) {
+          showToast('No building footprints found here.');
+          return;
+        }
+        let count = 0;
+        for (const el of data.elements) {
+          if (!el.geometry || el.geometry.length < 3) continue;
+          const coords = [];
+          for (const pt of el.geometry) {
+            coords.push(pt.lon, pt.lat);
+          }
+          const tags = el.tags || {};
+          const levels = parseFloat(tags['building:levels'] || '0');
+          const height = parseFloat(tags.height || '0') || (levels > 0 ? levels * 4 : (tags.aeroway === 'terminal' ? 24 : 18));
+          const isTerminal = tags.aeroway === 'terminal' || tags.building === 'terminal' || tags.building === 'hangar';
+
+          const ent = viewer.entities.add({
+            polygon: {
+              hierarchy: Cesium.Cartesian3.fromDegreesArray(coords),
+              height: 16,
+              extrudedHeight: 16 + height,
+              material: Cesium.Color.fromCssColorString(isTerminal ? '#e2e8f0' : '#94a3b8').withAlpha(0.92),
+              outline: true,
+              outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.35)
+            }
+          });
+          autogenEntities.push(ent);
+          count++;
+        }
+        showToast(`Generated ${count} 3D buildings!`);
+      } catch (err) {
+        showToast('Auto-Gen failed (Overpass busy). Try again.');
+      }
+    }
+
+    function haversineKm(lat1, lng1, lat2, lng2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLng = (lng2 - lng1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLng / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function locateNearestAirport(silent = false) {
+      if (!silent) showToast('Finding nearest airport...');
+      if (!navigator.geolocation) {
+        const hk = PRESETS[0];
+        spawnAtLocation(hk.lat, hk.lng, hk.alt, hk.hdg, hk.name);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const { latitude, longitude } = pos.coords;
+          // Try online nearest airport lookup via Nominatim
+          try {
+            const url = `https://nominatim.openstreetmap.org/search?format=json&q=airport&limit=1&bounded=1&viewbox=${longitude - 0.8},${latitude + 0.8},${longitude + 0.8},${latitude - 0.8}`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (data && data.length > 0) {
+              const ap = data[0];
+              spawnAtLocation(parseFloat(ap.lat), parseFloat(ap.lon), 180, 73, ap.name || 'Nearest Airport');
+              return;
+            }
+          } catch (_) {}
+          // Fallback to closest major hub in PRESETS
+          let best = PRESETS[0];
+          let bestDist = Infinity;
+          for (const p of PRESETS) {
+            const d = haversineKm(latitude, longitude, p.lat, p.lng);
+            if (d < bestDist) { bestDist = d; best = p; }
+          }
+          spawnAtLocation(best.lat, best.lng, best.alt, best.hdg, `${best.name} (${Math.round(bestDist)} km)`);
+        },
+        () => {
+          const hk = PRESETS[0];
+          spawnAtLocation(hk.lat, hk.lng, hk.alt, hk.hdg, hk.name);
+        },
+        { timeout: 5000 }
+      );
+    }
+
+    async function searchAirportOnline(query) {
+      const q = query.trim();
+      if (!q) return;
+      // Check built-in presets first (matches ICAO or name)
+      const localMatch = PRESETS.find(p =>
+        p.icao.toLowerCase() === q.toLowerCase() ||
+        p.name.toLowerCase().includes(q.toLowerCase())
+      );
+      if (localMatch) {
+        spawnAtLocation(localMatch.lat, localMatch.lng, localMatch.alt, localMatch.hdg, localMatch.name);
+        return;
+      }
+
+      showToast(`Searching "${q}"...`);
+      try {
+        // Prefer airport results first, then fallback to general place search
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q + ' airport')}`);
+        let data = await res.json();
+        if (!data || data.length === 0) {
+          const res2 = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+          data = await res2.json();
+        }
+        if (data && data.length > 0) {
+          const place = data[0];
+          const label = place.name || place.display_name.split(',')[0];
+          spawnAtLocation(parseFloat(place.lat), parseFloat(place.lon), 220, 73, label);
+        } else {
+          showToast(`No airport found for "${q}"`);
+        }
+      } catch (err) {
+        showToast('Online search unavailable');
+      }
+    }
+
+    function applyChunkSettings(tileset) {
+      tileset.maximumScreenSpaceError = 8;
+      tileset.dynamicScreenSpaceError = false;
+      tileset.skipLevelOfDetail = false;
+      tileset.foveatedScreenSpaceError = false;
+      tileset.maximumMemoryUsage = 256;
+    }
+
+    async function loadCesiumIonTiles(token) {
+      if (!initCesiumViewer()) return;
+      if (activeTileset) viewer.scene.primitives.remove(activeTileset);
+      setStatus('Loading...', 'bg-amber-400 shadow-[0_0_8px_#fbbf24]');
+      try {
+        Cesium.Ion.defaultAccessToken = token;
+        viewer.scene.globe.show = false;
+        activeTileset = await Cesium.createGooglePhotorealistic3DTileset({ onlyUsingWithGoogleGeocoder: false });
+        applyChunkSettings(activeTileset);
+        viewer.scene.primitives.add(activeTileset);
+        setStatus('Live 3D', 'bg-emerald-400 shadow-[0_0_8px_#34d399]');
+        showToast('Airborne! Use stick or WASD.');
+      } catch (err) {
+        const msg = String(err && (err.message || err));
+        if (msg.includes('401') || msg.includes('INVALID_TOKEN') || msg.includes('Invalid access token')) {
+          localStorage.removeItem(STORAGE_CESIUM_TOKEN);
+          setStatus('Bad Token', 'bg-rose-500');
+          showErrorBanner('Your Cesium ion token was rejected (401 Invalid access token). Switched to Free Satellite Mode—tap "3D Key" to paste a valid Default Token from ion.cesium.com.');
+          loadFreeMode();
+          return;
+        }
+        viewer.scene.globe.show = true;
+        setStatus('Token Err', 'bg-rose-500');
+        showErrorBanner(`Cesium ion error: ${msg}`);
+      }
+    }
+
+    async function loadGoogleDirectTiles(key) {
+      if (!initCesiumViewer()) return;
+      if (activeTileset) viewer.scene.primitives.remove(activeTileset);
+      setStatus('Loading...', 'bg-amber-400 shadow-[0_0_8px_#fbbf24]');
+      try {
+        viewer.scene.globe.show = false;
+        const url = `https://tile.googleapis.com/v1/3dtiles/root.json?key=${encodeURIComponent(key)}`;
+        activeTileset = await Cesium.Cesium3DTileset.fromUrl(url, { showCreditsOnScreen: true });
+        applyChunkSettings(activeTileset);
+        viewer.scene.primitives.add(activeTileset);
+        setStatus('Google 3D', 'bg-emerald-400 shadow-[0_0_8px_#34d399]');
+        showToast('Airborne! Use stick or WASD.');
+      } catch (err) {
+        viewer.scene.globe.show = true;
+        setStatus('Key Err', 'bg-rose-500');
+        showErrorBanner(`Google API error: ${err.message || err}`);
+      }
+    }
+
+    async function loadFreeMode() {
+      if (!initCesiumViewer()) return;
+      if (activeTileset) { viewer.scene.primitives.remove(activeTileset); activeTileset = null; }
+      viewer.scene.globe.show = true;
+      viewer.imageryLayers.removeAll();
+      try {
+        const sat = await Cesium.ArcGisMapServerImageryProvider.fromUrl('https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer');
+        viewer.imageryLayers.addImageryProvider(sat);
+        setStatus('Free Sat', 'bg-sky-400');
+        showToast('Free satellite flight ready!');
+      } catch (err) {
+        try {
+          const osm = new Cesium.OpenStreetMapImageryProvider({
+            url: 'https://tile.openstreetmap.org/'
+          });
+          viewer.imageryLayers.addImageryProvider(osm);
+          setStatus('Free Map', 'bg-sky-400');
+          showToast('Loaded OpenStreetMap fallback!');
+        } catch (err2) {
+          showErrorBanner(`Could not load map tiles: ${err2.message || err2}`);
+        }
+      }
+    }
+
+    // =========================================================================
+    // 4. REALISTIC AEROPLANE PHYSICS LOOP
+    // =========================================================================
+    let lastTime = performance.now();
+    function flightLoop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      if (viewer && !paused) {
+        // Animate explosion fireball & smoke particles
+        for (let i = explosionParts.length - 1; i >= 0; i--) {
+          const p = explosionParts[i];
+          p.life -= dt;
+          if (p.life <= 0) {
+            viewer.entities.remove(p.ent);
+            explosionParts.splice(i, 1);
+            continue;
+          }
+          p.lat += p.dLat * dt;
+          p.lng += p.dLng * dt;
+          p.alt += p.dAlt * dt;
+          p.ent.position = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, p.alt);
+        }
+
+        if (flight.crashTimer > 0) {
+          flight.crashTimer -= dt;
+          flight.shake = Math.max(0, flight.shake - dt * 0.9);
+          updateJetModel();
+          drawSkyFlightHUD(dt);
+          if (flight.crashTimer <= 0) {
+            const hk = PRESETS[0];
+            spawnAtLocation(hk.lat, hk.lng, hk.alt, hk.hdg, hk.name);
+          }
+          requestAnimationFrame(flightLoop);
+          return;
+        }
+
+        let rollInput = stick.x;
+        let pitchInput = stick.y;
+        let rudderInput = rudder.value;
+
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) rollInput -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) rollInput += 1;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) pitchInput -= 1;
+        if (keys.has('KeyS') || keys.has('ArrowDown')) pitchInput += 1;
+        if (keys.has('KeyQ')) rudderInput -= 1;
+        if (keys.has('KeyE')) rudderInput += 1;
+
+        rollInput = Math.max(-1, Math.min(1, rollInput));
+        pitchInput = Math.max(-1, Math.min(1, pitchInput));
+        rudderInput = Math.max(-1, Math.min(1, rudderInput));
+
+        // Autopilot (holds heading & altitude until pilot moves stick/keys)
+        if (flight.autopilot && !flight.onGround) {
+          if (Math.abs(rollInput) > 0.25 || Math.abs(pitchInput) > 0.25) {
+            flight.autopilot = false;
+            const btnAp = document.getElementById('btn-ap');
+            if (btnAp) btnAp.textContent = 'AUTO: OFF';
+            showToast('Autopilot disengaged');
+          } else {
+            const hdgErr = Math.atan2(Math.sin(flight.apHeading - flight.heading), Math.cos(flight.apHeading - flight.heading));
+            rollInput = Math.max(-0.5, Math.min(0.5, hdgErr * 1.4));
+            const altErr = flight.apAlt - flight.alt;
+            pitchInput = Math.max(-0.35, Math.min(0.35, -altErr * 0.008));
+          }
+        }
+
+        const speedKts = flight.speed * 1.94384;
+        const c = AIRCRAFT[planeIdx];
+        const isBoost = (flight.boosting || keys.has('ShiftLeft') || keys.has('ShiftRight')) && c.ab > 1;
+
+        // 10,000m High-Altitude Freeze mechanic (from Sky Flight Pro 3.12)
+        if (!flight.onGround && flight.alt >= 10000 && !flight.highFreeze) {
+          flight.highFreeze = true;
+          flight.autopilot = false;
+          flight.throttle = 0;
+          updateThrottleUI();
+          showToast('10,000M FREEZE! AIRCRAFT FREEFALLING');
+        } else if (flight.highFreeze && flight.alt < 7500) {
+          flight.highFreeze = false;
+          showToast('CONTROLS THAWED — RECOVER AIRCRAFT');
+        }
+
+        if (flight.highFreeze) {
+          rollInput = 0;
+          pitchInput = 0;
+          rudderInput = 0;
+          flight.vSpeed = Math.max(-120, flight.vSpeed - 22 * dt);
+          flight.speed = Math.max(25, flight.speed - 12 * dt);
+          flight.pitch -= 0.14 * dt;
+          flight.roll += 0.08 * dt;
+        } else {
+          // Thrust, Drag, Spoilers & Ground Friction (using active aircraft profile)
+          const maxThrust = c.acc * (isBoost ? 1.75 : 1.15);
+          const thrust = (flight.throttle * maxThrust) + (isBoost ? 8.0 : 0);
+          const flapDrag = flight.flaps * 0.00055;
+          const gearDrag = flight.gearDown ? 0.00035 : 0;
+          const spoilerDrag = flight.spoilers ? 0.0024 : 0;
+          const aeroDrag = (0.0004 + flapDrag + gearDrag + spoilerDrag) * flight.speed * flight.speed;
+          const rollingFriction = flight.onGround ? (flight.braking ? 14.0 : 0.45) + (flight.spoilers ? 3.8 : 0) : 0;
+          const gravityAccel = 9.81 * Math.sin(flight.pitch);
+
+          const netAccel = thrust - aeroDrag - rollingFriction - gravityAccel;
+          flight.speed = Math.max(0, Math.min(c.max * (isBoost ? c.ab : 1), flight.speed + netAccel * dt));
+
+          // Control Surface Effectiveness
+          const authority = Math.min(1, Math.max(0.14, flight.speed / Math.max(24, c.stall * 0.85)));
+
+          // Ailerons (Roll) & Rudder (Yaw / Ground Steering)
+          if (flight.onGround) {
+            flight.roll *= Math.pow(0.05, dt);
+            const steerInput = rollInput + rudderInput;
+            const steerRate = Math.min(1, flight.speed / 12) * 0.65;
+            flight.heading += steerInput * steerRate * dt;
+          } else {
+            const targetRoll = rollInput * 1.15 * authority;
+            flight.roll += (targetRoll - flight.roll) * Math.min(1, dt * (c.rr * 1.4));
+            // Auto-level assist when stick is centered
+            if (Math.abs(rollInput) < 0.05) {
+              flight.roll += (0 - flight.roll) * Math.min(1, dt * c.lvl * 0.6);
+            }
+            const turnRate = (9.81 * Math.tan(Math.max(-1.05, Math.min(1.05, flight.roll)))) / Math.max(26, flight.speed);
+            flight.heading += (turnRate * c.turn + rudderInput * 0.38 * authority) * dt;
+          }
+
+          // Elevator (Pitch) — higher rotation speed required on ground
+          const canRotate = !flight.onGround || speedKts > Math.max(85, c.stall * 1.15);
+          if (canRotate) {
+            const targetPitch = Math.max(-0.7, Math.min(0.7, -pitchInput * 0.58));
+            flight.pitch += (targetPitch - flight.pitch) * Math.min(1, dt * (c.pr * 1.8) * authority);
+          } else {
+            flight.pitch += (0 - flight.pitch) * Math.min(1, dt * 6);
+          }
+
+          // Lift, Gravity & Stall Timer Physics (Sky Flight Pro 3.12)
+          const flapLift = flight.flaps === 2 ? 1.45 : (flight.flaps === 1 ? 1.25 : 1.0);
+          const stallSpeedMs = c.stall * (1 - 0.14 * flight.flaps);
+          const rawLowSpeed = !flight.onGround && flight.speed < stallSpeedMs * 0.78;
+          if (rawLowSpeed) flight.stallTimer += dt;
+          else flight.stallTimer = Math.max(0, flight.stallTimer - dt * 2.5);
+          flight.stalling = flight.stallTimer > 0.35;
+
+          if (flight.stalling) {
+            flight.pitch += (-0.38 - flight.pitch) * Math.min(1, dt * 1.9);
+          }
+
+          const liftAccel = (flight.speed * flight.speed) * 0.0082 * flapLift * (1 + Math.max(-0.2, flight.pitch * 1.6));
+          const netVertical = liftAccel - 9.81 + (flight.speed * Math.sin(flight.pitch) * 0.12);
+
+          if (flight.onGround) {
+            if (speedKts > stallSpeedMs * 1.35 && flight.pitch > 0.05 && netVertical > -1.0) {
+              flight.onGround = false;
+              flight.vSpeed = Math.max(2.5, flight.speed * Math.sin(flight.pitch));
+              playBeep(660, 0.04);
+              showToast('Airborne! Positive rate.');
+            } else {
+              flight.vSpeed = 0;
+            }
+          } else {
+            // Ground effect cushioning when below 22m
+            const gndEff = flight.alt < 22 ? (1 - 0.55 * (1 - flight.alt / 22)) : 1.0;
+            const sink = Math.pow(Math.max(0, 1 - flight.speed / (stallSpeedMs * 0.95)), 1.5) * 24 * gndEff;
+            const targetVSpeed = flight.speed * Math.sin(flight.pitch) - sink - (flight.stalling ? 8.5 : 0);
+            flight.vSpeed += (targetVSpeed - flight.vSpeed) * Math.min(1, dt * 2.8);
+          }
+        }
+
+        // Wingtip / Aerobatic Smoke Trail in 3D space
+        if (!flight.onGround && flight.smoke && viewer) {
+          smokeTrail.push(
+            viewer.entities.add({
+              position: Cesium.Cartesian3.fromDegrees(flight.lng, flight.lat, flight.alt),
+              point: { pixelSize: 9, color: Cesium.Color.WHITE.withAlpha(0.55) }
+            })
+          );
+          if (smokeTrail.length > 90) {
+            viewer.entities.remove(smokeTrail.shift());
+          }
+        }
+
+        // Position Integration & Ground/Touchdown Collision
+        const latRad = Cesium.Math.toRadians(flight.lat);
+        const worldSpeedMult = 2.0; // Doubles perceived/world movement speed for the same displayed airspeed
+        const horizSpeed = Math.max(0, flight.speed * Math.cos(flight.pitch) * worldSpeedMult);
+        flight.lat += (Math.cos(flight.heading) * horizSpeed * dt) / 111320;
+        flight.lng += (Math.sin(flight.heading) * horizSpeed * dt) / (111320 * Math.max(0.1, Math.cos(latRad)));
+        flight.alt += flight.vSpeed * dt;
+
+        // Ground clamping & touchdown feedback (auto-spoilers on landing)
+        const groundAlt = 4;
+        if (flight.alt <= groundAlt) {
+          if (!flight.onGround) {
+            if (flight.highFreeze) {
+              triggerCrash('HIGH-ALTITUDE FREEFALL CRASH');
+              requestAnimationFrame(flightLoop);
+              return;
+            } else if (!flight.gearDown) {
+              triggerCrash('GEAR UP CRASH');
+              requestAnimationFrame(flightLoop);
+              return;
+            } else if (flight.vSpeed < -14) {
+              triggerCrash('HARD IMPACT CRASH');
+              requestAnimationFrame(flightLoop);
+              return;
+            } else if (flight.vSpeed < -1.5) {
+              const hard = Math.abs(flight.vSpeed) > 6.5;
+              flight.landMsg = hard ? `HARD TOUCHDOWN (${Math.round(flight.vSpeed)} m/s)` : 'SMOOTH TOUCHDOWN';
+              flight.landTimer = 3.2;
+              flight.spoilers = true;
+              const btnSpoilEl = document.getElementById('btn-spoil');
+              if (btnSpoilEl) btnSpoilEl.textContent = 'SPOIL: OUT';
+              playBeep(hard ? 260 : 520, 0.06);
+            }
+          }
+          flight.alt = groundAlt;
+          flight.vSpeed = 0;
+          flight.onGround = true;
+          flight.highFreeze = false;
+          flight.stalling = false;
+          flight.stallTimer = 0;
+          flight.pitch = Math.max(0, flight.pitch);
+        }
+
+        // Compute G-Force & AOA for the HUD
+        flight.gForce = Math.max(0.5, Math.min(9.0, 1 / Math.max(0.2, Math.cos(flight.roll))));
+        flight.aoa = Cesium.Math.toDegrees(flight.pitch) * 0.85;
+
+        updateJetModel();
+        updateAudio(flight.stalling);
+        let camLat = flight.lat;
+        let camLng = flight.lng;
+        let camAlt = flight.alt;
+        let camHdg = flight.heading;
+        let camPitch = flight.pitch;
+        let camRoll = flight.roll * 0.25;
+
+        if (flight.camMode === 0) {
+          const camBackDist = 40;
+          const camUpDist = flight.alt < 12 ? 5.5 : 12;
+          camLat += (-Math.cos(flight.heading) * camBackDist) / 111320;
+          camLng += (-Math.sin(flight.heading) * camBackDist) / (111320 * Math.max(0.1, Math.cos(latRad)));
+          camAlt = Math.max(5, flight.alt + camUpDist - Math.sin(flight.pitch) * 12);
+          camPitch = flight.pitch - (flight.alt < 12 ? 0.04 : 0.12);
+        } else if (flight.camMode === 1) {
+          camAlt = flight.alt + 2.2;
+          camRoll = flight.roll;
+        } else {
+          orbitAngle += dt * 0.45;
+          const orbDist = 36;
+          camLat += (Math.cos(orbitAngle) * orbDist) / 111320;
+          camLng += (Math.sin(orbitAngle) * orbDist) / (111320 * Math.max(0.1, Math.cos(latRad)));
+          camAlt = flight.alt + 10;
+          camHdg = orbitAngle + Math.PI;
+          camPitch = -0.22;
+          camRoll = 0;
+        }
+
+        viewer.camera.setView({
+          destination: Cesium.Cartesian3.fromDegrees(camLng, camLat, camAlt),
+          orientation: {
+            heading: camHdg,
+            pitch: camPitch,
+            roll: camRoll
+          }
+        });
+
+        // Update top HUD pills & Sky Flight Pro 2D canvas HUD
+        document.getElementById('hud-spd').textContent = Math.round(flight.speed * 1.94384);
+        document.getElementById('hud-alt').textContent = Math.round(flight.alt);
+        const hdgDeg = ((Cesium.Math.toDegrees(flight.heading) % 360) + 360) % 360;
+        document.getElementById('hud-hdg').textContent = `${String(Math.round(hdgDeg)).padStart(3, '0')}°`;
+        drawSkyFlightHUD(dt);
+      }
+
+      requestAnimationFrame(flightLoop);
+    }
+    // Keyboard + quick hotkeys (Sky Flight Pro style)
+    window.addEventListener('keydown', (e) => {
+      initAudio();
+      keys.add(e.code);
+      if (e.code === 'KeyG') document.getElementById('btn-gear')?.click();
+      if (e.code === 'KeyF') document.getElementById('btn-flaps')?.click();
+      if (e.code === 'KeyU') document.getElementById('btn-spoil')?.click();
+      if (e.code === 'KeyT') document.getElementById('btn-ap')?.click();
+      if (e.code === 'KeyC') document.getElementById('btn-cam')?.click();
+      if (e.code === 'KeyX') document.getElementById('btn-smoke')?.click();
+      if (e.code === 'KeyH') document.getElementById('btn-hud')?.click();
+    });
+    window.addEventListener('pointerdown', initAudio);
+    window.addEventListener('keyup', (e) => { keys.delete(e.code); });
+
+    // Vertical Throttle Slider (Touch / Mouse)
+    const thrTrack = document.getElementById('thr-track');
+    function setThrottleFromEvent(clientY) {
+      const rect = thrTrack.getBoundingClientRect();
+      const val = 1 - (clientY - rect.top - 16) / Math.max(20, rect.height - 32);
+      flight.throttle = Math.max(0, Math.min(1, val));
+      updateThrottleUI();
+    }
+    thrTrack.addEventListener('pointerdown', (e) => {
+      thrTrack.setPointerCapture(e.pointerId);
+      setThrottleFromEvent(e.clientY);
+    });
+    thrTrack.addEventListener('pointermove', (e) => {
+      if (e.buttons) setThrottleFromEvent(e.clientY);
+    });
+    updateThrottleUI();
+
+    // Rudder Pedal Slider (Touch / Mouse)
+    const rudderTrack = document.getElementById('rudder-track');
+    function setRudderFromEvent(clientX) {
+      const rect = rudderTrack.getBoundingClientRect();
+      rudder.value = Math.max(-1, Math.min(1, ((clientX - rect.left) / rect.width - 0.5) * 2.2));
+      updateRudderUI(rudder.value);
+    }
+    rudderTrack.addEventListener('pointerdown', (e) => {
+      rudder.active = true;
+      rudderTrack.setPointerCapture(e.pointerId);
+      setRudderFromEvent(e.clientX);
+    });
+    rudderTrack.addEventListener('pointermove', (e) => {
+      if (rudder.active) setRudderFromEvent(e.clientX);
+    });
+    const resetRudder = () => {
+      rudder.active = false;
+      rudder.value = 0;
+      updateRudderUI(0);
+    };
+    rudderTrack.addEventListener('pointerup', resetRudder);
+    rudderTrack.addEventListener('pointercancel', resetRudder);
+
+    const btnBoost = document.getElementById('btn-boost');
+    btnBoost.addEventListener('pointerdown', () => { flight.boosting = true; });
+    btnBoost.addEventListener('pointerup', () => { flight.boosting = false; });
+    btnBoost.addEventListener('pointerleave', () => { flight.boosting = false; });
+
+    const btnBrake = document.getElementById('btn-brake');
+    btnBrake.addEventListener('pointerdown', () => { flight.braking = true; });
+    btnBrake.addEventListener('pointerup', () => { flight.braking = false; });
+    btnBrake.addEventListener('pointerleave', () => { flight.braking = false; });
+
+    const btnSpoil = document.getElementById('btn-spoil');
+    btnSpoil.addEventListener('click', () => {
+      flight.spoilers = !flight.spoilers;
+      btnSpoil.textContent = flight.spoilers ? 'SPOIL: OUT' : 'SPOIL: IN';
+      showToast(flight.spoilers ? 'Airbrake / Spoilers OUT' : 'Airbrake / Spoilers IN');
+    });
+
+    const btnAp = document.getElementById('btn-ap');
+    btnAp.addEventListener('click', () => {
+      if (flight.onGround) {
+        showToast('Take off before engaging Autopilot');
+        return;
+      }
+      flight.autopilot = !flight.autopilot;
+      if (flight.autopilot) {
+        flight.apHeading = flight.heading;
+        flight.apAlt = Math.round(flight.alt / 10) * 10;
+        btnAp.textContent = 'AUTO: ON';
+        showToast(`Autopilot ON — HDG ${Math.round(((Cesium.Math.toDegrees(flight.apHeading) % 360) + 360) % 360)}° ALT ${flight.apAlt}m`);
+      } else {
+        btnAp.textContent = 'AUTO: OFF';
+        showToast('Autopilot OFF');
+      }
+    });
+
+    const btnCam = document.getElementById('btn-cam');
+    const camNames = ['CHASE', 'COCKPIT', 'ORBIT'];
+    btnCam.addEventListener('click', () => {
+      flight.camMode = (flight.camMode + 1) % 3;
+      btnCam.textContent = `VIEW: ${camNames[flight.camMode]} [C]`;
+      showToast(`${camNames[flight.camMode]} VIEW`);
+    });
+
+    document.getElementById('btn-hud').addEventListener('click', () => {
+      flight.showHud = !flight.showHud;
+      showToast(flight.showHud ? 'HUD ON' : 'HUD OFF');
+    });
+
+    const btnSmoke = document.getElementById('btn-smoke');
+    btnSmoke.addEventListener('click', () => {
+      flight.smoke = !flight.smoke;
+      btnSmoke.className = flight.smoke
+        ? 'px-2.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-[10px] font-bold active:scale-95 transition'
+        : 'px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/20 text-[10px] font-bold text-slate-200 active:scale-95 transition';
+      showToast(flight.smoke ? 'Aerobatic Smoke ON' : 'Aerobatic Smoke OFF');
+    });
+
+    const btnPlane = document.getElementById('btn-plane');
+    btnPlane.addEventListener('click', () => {
+      planeIdx = (planeIdx + 1) % AIRCRAFT.length;
+      const c = AIRCRAFT[planeIdx];
+      btnPlane.textContent = c.name;
+      showToast(`Switched to ${c.name} (Max ${c.max} kts)`);
+    });
+
+    const btnSound = document.getElementById('btn-sound');
+    btnSound.addEventListener('click', () => {
+      initAudio();
+      soundEnabled = !soundEnabled;
+      btnSound.textContent = soundEnabled ? 'SFX: ON' : 'SFX: OFF';
+      showToast(soundEnabled ? 'Sound ON' : 'Sound OFF');
+    });
+    stickZone.addEventListener('pointerdown', (e) => {
+      stick.active = true;
+      stickZone.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+    stickZone.addEventListener('pointermove', (e) => {
+      if (stick.active) updateStick(e.clientX, e.clientY);
+    });
+    stickZone.addEventListener('pointerup', resetStick);
+    stickZone.addEventListener('pointercancel', resetStick);
+
+    const btnFlaps = document.getElementById('btn-flaps');
+    const flapLabels = ['UP', 'TO', 'LDG'];
+    btnFlaps.addEventListener('click', () => {
+      flight.flaps = (flight.flaps + 1) % 3;
+      btnFlaps.textContent = `FLAPS: ${flapLabels[flight.flaps]}`;
+      showToast(`Flaps set to ${flapLabels[flight.flaps]}`);
+    });
+
+    const btnGear = document.getElementById('btn-gear');
+    btnGear.addEventListener('click', () => {
+      if (flight.onGround && flight.gearDown) {
+        showToast('Cannot retract gear on ground!');
+        return;
+      }
+      flight.gearDown = !flight.gearDown;
+      btnGear.textContent = flight.gearDown ? 'GEAR: DN' : 'GEAR: UP';
+      btnGear.className = flight.gearDown
+        ? 'px-3 py-2 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 text-xs font-bold text-emerald-200 active:scale-95 transition'
+        : 'px-3 py-2 rounded-2xl bg-slate-500/20 border border-white/20 text-xs font-bold text-slate-300 active:scale-95 transition';
+      showToast(flight.gearDown ? 'Landing gear down' : 'Landing gear retracted');
+    });
+
+    document.getElementById('btn-autogen-3d').addEventListener('click', () => {
+      generate3DBuildingsNearJet();
+    });
+
+    document.getElementById('btn-snap-terminal').addEventListener('click', () => {
+      // Spawn right in front of VHHH Terminal 1 & ATC Tower looking west at the 3D airport
+      spawnAtLocation(22.3135, 113.9435, 130, 270, 'VHHH Terminal 1');
+    });
+
+    document.getElementById('btn-nearest-airport').addEventListener('click', () => {
+      locateNearestAirport(false);
+    });
+
+    document.getElementById('airport-search-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('airport-search-input');
+      searchAirportOnline(input.value);
+      input.blur();
+    });
+
+    // Modal Controls
+    const setupModal = document.getElementById('setup-modal');
+    const tabCesium = document.getElementById('tab-cesium-token');
+    const tabGoogle = document.getElementById('tab-google-key');
+    const panelCesium = document.getElementById('panel-cesium-token');
+    const panelGoogle = document.getElementById('panel-google-key');
+    const inputCesium = document.getElementById('input-cesium-token');
+    const inputGoogle = document.getElementById('input-google-key');
+
+    function setTab(mode) {
+      selectedTab = mode;
+      localStorage.setItem(STORAGE_KEY_MODE, mode);
+      if (mode === 'google') {
+        tabGoogle.className = 'px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/30 border border-sky-400 text-white';
+        tabCesium.className = 'px-3 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/15 text-slate-300';
+        panelGoogle.classList.remove('hidden'); panelGoogle.classList.add('flex');
+        panelCesium.classList.add('hidden');
+      } else {
+        tabCesium.className = 'px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/30 border border-sky-400 text-white';
+        tabGoogle.className = 'px-3 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/15 text-slate-300';
+        panelCesium.classList.remove('hidden'); panelCesium.classList.add('flex');
+        panelGoogle.classList.add('hidden');
+      }
+    }
+
+    tabCesium.addEventListener('click', () => setTab('cesium'));
+    tabGoogle.addEventListener('click', () => setTab('google'));
+    document.getElementById('btn-open-setup').addEventListener('click', () => setupModal.classList.remove('hidden'));
+    document.getElementById('btn-close-setup').addEventListener('click', () => setupModal.classList.add('hidden'));
+    document.getElementById('btn-error-dismiss').addEventListener('click', () => document.getElementById('error-banner').classList.add('hidden'));
+    document.getElementById('btn-error-open-setup').addEventListener('click', () => {
+      document.getElementById('error-banner').classList.add('hidden');
+      setupModal.classList.remove('hidden');
+    });
+
+    document.getElementById('btn-free-mode').addEventListener('click', () => {
+      setupModal.classList.add('hidden');
+      loadFreeMode();
+    });
+
+    document.getElementById('btn-save-load').addEventListener('click', () => {
+      setupModal.classList.add('hidden');
+      if (selectedTab === 'google' && inputGoogle.value.trim()) {
+        localStorage.setItem(STORAGE_GOOGLE_KEY, inputGoogle.value.trim());
+        loadGoogleDirectTiles(inputGoogle.value.trim());
+      } else if (inputCesium.value.trim()) {
+        localStorage.setItem(STORAGE_CESIUM_TOKEN, inputCesium.value.trim());
+        loadCesiumIonTiles(inputCesium.value.trim());
+      }
+    });
+
+    // Boot
+    (function boot() {
+      setTab(selectedTab);
+      const savedG = localStorage.getItem(STORAGE_GOOGLE_KEY) || '';
+      let savedC = localStorage.getItem(STORAGE_CESIUM_TOKEN) || '';
+      if (!savedC && DEFAULT_CESIUM_TOKEN) {
+        savedC = DEFAULT_CESIUM_TOKEN;
+        localStorage.setItem(STORAGE_CESIUM_TOKEN, savedC);
+      }
+      inputGoogle.value = savedG;
+      inputCesium.value = savedC;
+
+      initCesiumViewer();
+      if (savedC) {
+        setupModal.classList.add('hidden');
+        loadCesiumIonTiles(savedC);
+        locateNearestAirport(true);
+      } else if (savedG) {
+        setupModal.classList.add('hidden');
+        loadGoogleDirectTiles(savedG);
+        locateNearestAirport(true);
+      } else {
+        setupModal.classList.add('hidden');
+        loadFreeMode();
+        locateNearestAirport(true);
+      }
+
+      // Start the flight physics, 3D jet, HUD & camera loop
+      requestAnimationFrame(flightLoop);
+    })();
+  </script>
+</body>
+</html>
